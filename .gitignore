@@ -1,0 +1,21 @@
+# Generated binaries
+/target/
+*.exe
+*.dll
+*.so
+*.dylib
+*.pdb
+
+# Compiled Windows resources
+*.res
+
+# Local runtime logs and configs
+run_log.txt
+debug_*.log
+config.json
+
+# IDE / Editor folders
+.vscode/
+.idea/
+*.swp
+*.swo

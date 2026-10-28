@@ -1,0 +1,23 @@
+[package]
+name = "game-power-booster"
+version = "1.0.0"
+edition = "2021"
+authors = ["ExLimeX"]
+description = "Ultra-lightweight zero-overhead Windows power plan switcher for gaming"
+license = "MIT"
+repository = "https://github.com/ExLimeX/game-power-booster"
+readme = "README.md"
+keywords = ["windows", "gaming", "power-plan", "win32", "optimization"]
+categories = ["os::windows-apis"]
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+winreg = "0.52"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
