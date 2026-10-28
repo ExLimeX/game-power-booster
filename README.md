@@ -2,7 +2,7 @@
 
 [![Release](https://img.shields.io/github/v/release/ExLimeX/game-power-booster?style=flat-square&color=2ea44f)](https://github.com/ExLimeX/game-power-booster/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078d4.svg?style=flat-square)](https://microsoft.com)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20(x64%20%2F%20x86)-0078d4.svg?style=flat-square)](https://microsoft.com)
 [![Rust](https://img.shields.io/badge/Language-Rust%202021-f74c00.svg?style=flat-square)](https://www.rust-lang.org/)
 [![CPU Overhead](https://img.shields.io/badge/CPU%20Overhead-0.000%25-brightgreen.svg?style=flat-square)](https://github.com/ExLimeX/game-power-booster)
 [![RAM Usage](https://img.shields.io/badge/RAM-~2.5%20MB-brightgreen.svg?style=flat-square)](https://github.com/ExLimeX/game-power-booster)
@@ -10,6 +10,10 @@
 **Game Power Booster** is an ultra-lightweight, zero-overhead Windows utility written in pure Rust and native Win32 API. It automatically elevates Windows power plans to **High Performance** or **Ultimate Performance** when games launch, and immediately restores your power-saving or balanced plan when you exit.
 
 Unlike heavy Electron, .NET, or Chromium-based gaming overlays that consume hundreds of megabytes of RAM and background CPU cycles, Game Power Booster compiles to a single **~530 KB executable** with **0.000% idle CPU usage** and **~2.5 MB working set memory**.
+
+<p align="center">
+  <img src="assets/screenshot.png" alt="Game Power Booster UI" width="480">
+</p>
 
 ---
 
@@ -38,9 +42,11 @@ Unlike heavy Electron, .NET, or Chromium-based gaming overlays that consume hund
 
 ### Installation & Download
 
-1. Download the latest `game-power-booster-windows-x64.zip` from the [GitHub Releases](https://github.com/ExLimeX/game-power-booster/releases) page.
+1. Download the latest release from the [GitHub Releases](https://github.com/ExLimeX/game-power-booster/releases) page:
+   - **64-bit (x64)**: `game-power-booster-v1.0.0-windows-x64.zip` or standalone `game-power-booster.exe`
+   - **32-bit (x86)**: `game-power-booster-v1.0.0-windows-x86.zip` or standalone `game-power-booster-x86.exe`
 2. Extract the archive to any directory of your choice.
-3. Launch `game-power-booster.exe`.
+3. Launch the executable.
 
 ### Configuration
 
@@ -73,6 +79,14 @@ Settings are saved in JSON format under:
   - Контекстне меню з примусовими режимами (Економія, Збалансований, Максимальна продуктивність, Авто).
   - Згортання у трей зі скиданням робочого набору пам'яті до 2.5 МБ.
 - **Автоматичний низький пріоритет**: Програма самостійно переводить себе в `IDLE_PRIORITY_CLASS`, щоб не відбирати жодного такту CPU в ігор.
+
+### Завантаження та встановлення
+
+1. Завантажте реліз зі сторінки [GitHub Releases](https://github.com/ExLimeX/game-power-booster/releases):
+   - **64-бітна версія (x64)**: `game-power-booster-v1.0.0-windows-x64.zip` або автономний `game-power-booster.exe`
+   - **32-бітна версія (x86)**: `game-power-booster-v1.0.0-windows-x86.zip` або автономний `game-power-booster-x86.exe`
+2. Розархівуйте в будь-яку зручну папку.
+3. Запустіть файл програми.
 
 ---
 
