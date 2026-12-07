@@ -63,11 +63,15 @@ impl SteamDetector {
 
     fn index_steam_game_exes(&mut self) {
         let mut exes = HashSet::new();
+        let mut remaining_dirs = 1500usize;
 
         for lib in &self.library_paths {
+            if remaining_dirs == 0 {
+                break;
+            }
             let common = lib.join("steamapps").join("common");
             if common.exists() && common.is_dir() {
-                Self::collect_exes_shallow(&common, 0, 4, &mut exes);
+                Self::collect_exes_shallow(&common, 0, 4, &mut remaining_dirs, &mut exes);
             }
         }
 
@@ -82,34 +86,49 @@ impl SteamDetector {
         dir: &Path,
         depth: usize,
         max_depth: usize,
+        remaining_dirs: &mut usize,
         out: &mut HashSet<String>,
     ) {
-        if depth > max_depth {
+        if depth > max_depth || *remaining_dirs == 0 {
             return;
         }
+        *remaining_dirs -= 1;
+
         if let Ok(entries) = fs::read_dir(dir) {
             for entry in entries.filter_map(|e| e.ok()) {
-                let path = entry.path();
-                if path.is_file() {
-                    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                        if ext.eq_ignore_ascii_case("exe") {
-                            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                                let lower = name.to_lowercase();
-                                if is_excluded_steam_helper(&lower) {
-                                    continue;
-                                }
-                                out.insert(lower);
-                            }
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+
+                let file_name_os = entry.file_name();
+                let Some(name_str) = file_name_os.to_str() else {
+                    continue;
+                };
+
+                if file_type.is_file() {
+                    if name_str.len() > 4 && name_str[name_str.len() - 4..].eq_ignore_ascii_case(".exe")
+                    {
+                        let lower = name_str.to_lowercase();
+                        if !is_excluded_steam_helper(&lower) {
+                            out.insert(lower);
                         }
                     }
-                } else if path.is_dir() && depth < max_depth {
-                    if let Some(dir_name) = path.file_name().and_then(|n| n.to_str()) {
-                        let dir_lower = dir_name.to_lowercase();
-                        if is_redist_or_non_game_dir(&dir_lower) {
-                            continue;
-                        }
+                } else if file_type.is_dir() && depth < max_depth && *remaining_dirs > 0 {
+                    let dir_lower = name_str.to_lowercase();
+                    let should_descend = match depth {
+                        0 => !is_non_game_or_asset_dir(&dir_lower),
+                        1 => !is_non_game_or_asset_dir(&dir_lower),
+                        _ => is_binary_subdir(&dir_lower),
+                    };
+                    if should_descend {
+                        Self::collect_exes_shallow(
+                            &entry.path(),
+                            depth + 1,
+                            max_depth,
+                            remaining_dirs,
+                            out,
+                        );
                     }
-                    Self::collect_exes_shallow(&path, depth + 1, max_depth, out);
                 }
             }
         }
@@ -191,7 +210,7 @@ impl SteamDetector {
     }
 }
 
-fn is_redist_or_non_game_dir(dir_lower: &str) -> bool {
+fn is_non_game_or_asset_dir(dir_lower: &str) -> bool {
     dir_lower.contains("wallpaper_engine")
         || matches!(
             dir_lower,
@@ -204,6 +223,70 @@ fn is_redist_or_non_game_dir(dir_lower: &str) -> bool {
                 | "battleye"
                 | "__installer"
                 | "support"
+                | "content"
+                | "assets"
+                | "data"
+                | "mods"
+                | "mod"
+                | "audio"
+                | "sound"
+                | "sounds"
+                | "music"
+                | "textures"
+                | "movies"
+                | "videos"
+                | "video"
+                | "media"
+                | "localization"
+                | "locales"
+                | "languages"
+                | "lang"
+                | "paks"
+                | "pak"
+                | "maps"
+                | "levels"
+                | "workshop"
+                | "shaders"
+                | "shader"
+                | "logs"
+                | "saved"
+                | "saves"
+                | "save"
+                | "config"
+                | "docs"
+                | "doc"
+                | "thirdparty"
+                | "resources"
+                | "cache"
+                | "temp"
+                | "tmp"
+                | "node_modules"
+                | "art"
+                | "models"
+                | "meshes"
+                | "animations"
+                | "scripts"
+                | "fonts"
+                | "images"
+                | "img"
+                | "ui"
+                | "gui"
+                | "sdk"
+                | "tools"
+                | "editor"
+                | "engine"
+        )
+}
+
+fn is_binary_subdir(dir_lower: &str) -> bool {
+    dir_lower.starts_with("bin")
+        || dir_lower.starts_with("win64")
+        || dir_lower.starts_with("win32")
+        || dir_lower.starts_with("x64")
+        || dir_lower.starts_with("x86")
+        || matches!(
+            dir_lower,
+            "game" | "retail" | "shipping" | "release" | "system" | "client"
         )
 }
 
@@ -264,5 +347,17 @@ mod tests {
         assert!(det.is_steam_game(Path::new(r"D:\SteamLibrary\steamapps\common\CS2\game\bin\win64\cs2.exe")));
         assert!(!det.is_steam_game(Path::new(r"C:\Steam\steamapps\common\wallpaper_engine\wallpaper64.exe")));
         assert!(!det.is_steam_game(Path::new(r"D:\SteamLibrary\steamapps\common\Game\vc_redist.x64.exe")));
+    }
+
+    #[test]
+    fn test_subdir_filters() {
+        assert!(is_binary_subdir("binaries"));
+        assert!(is_binary_subdir("win64"));
+        assert!(is_binary_subdir("x64_dx12"));
+        assert!(is_binary_subdir("bin"));
+        assert!(!is_binary_subdir("textures"));
+        assert!(is_non_game_or_asset_dir("content"));
+        assert!(is_non_game_or_asset_dir("mods"));
+        assert!(is_non_game_or_asset_dir("_commonredist"));
     }
 }

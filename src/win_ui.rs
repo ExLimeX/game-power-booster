@@ -2229,13 +2229,6 @@ unsafe extern "system" fn wnd_proc(
 
 pub fn run_native_app() {
     unsafe {
-        // Set IDLE / Low Process Priority so the app never contends for CPU cycles with games
-        SetPriorityClass(GetCurrentProcess(), 0x00000040); // IDLE_PRIORITY_CLASS
-        SetThreadPriority(GetCurrentThread(), -15); // THREAD_PRIORITY_IDLE
-
-        // Purge unneeded working set memory
-        SetProcessWorkingSetSize(GetCurrentProcess(), !0, !0);
-
         let h_instance = GetModuleHandleW(null_mut());
         let class_name = to_utf16("GamePowerBoosterMainWindow");
         let window_title = to_utf16("Game Power Booster");
@@ -2303,9 +2296,14 @@ pub fn run_native_app() {
         if !is_minimized {
             ShowWindow(hwnd, SW_SHOW);
             SetForegroundWindow(hwnd);
-        } else {
-            SetProcessWorkingSetSize(GetCurrentProcess(), !0, !0);
         }
+
+        // Set IDLE / Low Process Priority so the app never contends for CPU cycles with games
+        SetPriorityClass(GetCurrentProcess(), 0x00000040); // IDLE_PRIORITY_CLASS
+        SetThreadPriority(GetCurrentThread(), -15); // THREAD_PRIORITY_IDLE
+
+        // Purge unneeded working set memory after initial setup
+        SetProcessWorkingSetSize(GetCurrentProcess(), !0, !0);
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
