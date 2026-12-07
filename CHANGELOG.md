@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.1.0] - 2026-12-07
+
+### Fixed
+- **Win32 Re-Entrancy & Memory Safety**: Wrapped `AppState` in `RefCell` and dropped borrows before modal calls (`TrackPopupMenu`, `GetOpenFileNameW`, `DestroyWindow`), eliminating potential Rust aliasing UB and use-after-free on tray exit.
+- **Game Detector State & Background Fallback**: Fixed standby transitions when a background game exits without switching foreground windows, enabled periodic fallback process scanning, and added instant cache invalidation on config/UI changes.
+- **32-bit FFI Compatibility**: Added `#[cfg(target_pointer_width = "32")]` / `"64"` bindings for `SetWindowLongW` / `SetWindowLongPtrW` so both x86 and x64 MSVC/GNU builds link cleanly.
+- **ComboBox & Ultimate Performance Unlocker**: Filtered `WM_COMMAND` notifications by `CBN_SELCHANGE`, parsed the newly created scheme GUID from `powercfg -duplicatescheme`, and properly refreshed both power plan dropdowns.
+- **Base Plan Restoration on Exit**: Exiting either via `[X]` or the system tray now consistently restores the user's configured base power plan when active.
+- **Safety & Hygiene**: Replaced `static mut` with `AtomicPtr`, removed `LoadLibraryA`/`transmute` in favor of direct static linking to `powrprof`/`user32`/`shell32`, guarded `Guid::from_str_guid` against non-ASCII UTF-8 slices, prevented `GetOpenFileNameW` from locking browsed directories (`OFN_NOCHANGEDIR`), and filtered generic folder names (`bin`, `x64`, etc.) in `WindowsGameStore`.
+
+### Added
+- **Complete Localization**: Localized power scheme fallback names and detection reasons across all 6 languages.
+- **UX & Resource Cleanup**: Added `Tab` keyboard navigation (`IsDialogMessageW`), tray icon restoration after `explorer.exe` restart (`TaskbarCreated`), log listbox trimming (max 300 entries), `DestroyIcon` cleanup, and unit tests across core modules.
+- **Dual-Toolchain Build & CI/CD**: Upgraded `build.rs` for both MSVC (`rc.exe`) and GNU (`windres`) across x64 and x86 targets; added GitHub Actions CI & automated dual-architecture release workflows.
+
+---
+
 ## [1.0.0] - 2026-10-28
 
 ### Added

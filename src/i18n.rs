@@ -1,3 +1,8 @@
+use crate::detector::DetectionReason;
+use crate::power::{
+    Guid, GUID_BALANCED, GUID_HIGH_PERFORMANCE, GUID_POWER_SAVER, GUID_ULTIMATE_PERFORMANCE,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
     Ukrainian,
@@ -634,6 +639,121 @@ impl I18n {
             Language::Spanish => "Desconocido",
             Language::French => "Inconnu",
             Language::Polish => "Nieznany",
+        }
+    }
+
+    pub fn scheme_name(lang: Language, guid: &Guid) -> &'static str {
+        if *guid == GUID_BALANCED {
+            match lang {
+                Language::Ukrainian => "Збалансований (Balanced)",
+                Language::English => "Balanced",
+                Language::German => "Ausbalanciert (Balanced)",
+                Language::Spanish => "Equilibrado (Balanced)",
+                Language::French => "Équilibré (Balanced)",
+                Language::Polish => "Zrównoważony (Balanced)",
+            }
+        } else if *guid == GUID_HIGH_PERFORMANCE {
+            match lang {
+                Language::Ukrainian => "Висока продуктивність (High Performance)",
+                Language::English => "High Performance",
+                Language::German => "Höchstleistung (High Performance)",
+                Language::Spanish => "Alto rendimiento (High Performance)",
+                Language::French => "Performances élevées (High Performance)",
+                Language::Polish => "Wysoka wydajność (High Performance)",
+            }
+        } else if *guid == GUID_ULTIMATE_PERFORMANCE {
+            match lang {
+                Language::Ukrainian => "Максимальна (Ultimate Performance)",
+                Language::English => "Ultimate Performance",
+                Language::German => "Ultimative Leistung (Ultimate Performance)",
+                Language::Spanish => "Máximo rendimiento (Ultimate Performance)",
+                Language::French => "Performances optimales (Ultimate Performance)",
+                Language::Polish => "Najwyższa wydajność (Ultimate Performance)",
+            }
+        } else if *guid == GUID_POWER_SAVER {
+            match lang {
+                Language::Ukrainian => "Економія енергії (Power Saver)",
+                Language::English => "Power Saver",
+                Language::German => "Energiesparmodus (Power Saver)",
+                Language::Spanish => "Ahorro de energía (Power Saver)",
+                Language::French => "Économie d'énergie (Power Saver)",
+                Language::Polish => "Oszczędzanie energii (Power Saver)",
+            }
+        } else {
+            match lang {
+                Language::Ukrainian => "Користувацький профіль",
+                Language::English => "Custom Power Plan",
+                Language::German => "Benutzerdefinierter Plan",
+                Language::Spanish => "Plan personalizado",
+                Language::French => "Mode personnalisé",
+                Language::Polish => "Plan niestandardowy",
+            }
+        }
+    }
+
+    pub fn detection_reason(lang: Language, reason: &DetectionReason) -> String {
+        match reason {
+            DetectionReason::Standby => Self::banner_waiting(lang).to_string(),
+            DetectionReason::CustomWindow(name) => match lang {
+                Language::Ukrainian => format!("Активне вікно: {}", name),
+                Language::English => format!("Active window: {}", name),
+                Language::German => format!("Aktives Fenster: {}", name),
+                Language::Spanish => format!("Ventana activa: {}", name),
+                Language::French => format!("Fenêtre active : {}", name),
+                Language::Polish => format!("Aktywne okno: {}", name),
+            },
+            DetectionReason::SteamGame(name) => match lang {
+                Language::Ukrainian => format!("Steam гра: {}", name),
+                Language::English => format!("Steam game: {}", name),
+                Language::German => format!("Steam-Spiel: {}", name),
+                Language::Spanish => format!("Juego de Steam: {}", name),
+                Language::French => format!("Jeu Steam : {}", name),
+                Language::Polish => format!("Gra Steam: {}", name),
+            },
+            DetectionReason::WindowsGame(name) => match lang {
+                Language::Ukrainian => format!("Windows гра: {}", name),
+                Language::English => format!("Windows game: {}", name),
+                Language::German => format!("Windows-Spiel: {}", name),
+                Language::Spanish => format!("Juego de Windows: {}", name),
+                Language::French => format!("Jeu Windows : {}", name),
+                Language::Polish => format!("Gra Windows: {}", name),
+            },
+            DetectionReason::DirectXFullscreen => "DirectX 3D Fullscreen".to_string(),
+            DetectionReason::BackgroundActive => match lang {
+                Language::Ukrainian => "Фоновий ігровий процес".to_string(),
+                Language::English => "Background game process".to_string(),
+                Language::German => "Spielprozess im Hintergrund".to_string(),
+                Language::Spanish => "Proceso de juego en segundo plano".to_string(),
+                Language::French => "Processus de jeu en arrière-plan".to_string(),
+                Language::Polish => "Proces gry w tle".to_string(),
+            },
+            DetectionReason::BackgroundProcess(name) => match lang {
+                Language::Ukrainian => format!("Фоновий процес: {}", name),
+                Language::English => format!("Background process: {}", name),
+                Language::German => format!("Hintergrundprozess: {}", name),
+                Language::Spanish => format!("Proceso en segundo plano: {}", name),
+                Language::French => format!("Processus en arrière-plan : {}", name),
+                Language::Polish => format!("Proces w tle: {}", name),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_language_roundtrip_and_translations() {
+        for lang in Language::ALL {
+            assert_eq!(Language::from_code(lang.code()), lang);
+            assert!(!I18n::banner_standby(lang).is_empty());
+            assert!(!I18n::scheme_name(lang, &GUID_BALANCED).is_empty());
+            assert!(!I18n::detection_reason(lang, &DetectionReason::Standby).is_empty());
+            assert!(
+                !I18n::detection_reason(lang, &DetectionReason::SteamGame("cs2.exe".into()))
+                    .is_empty()
+            );
         }
     }
 }

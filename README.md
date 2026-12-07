@@ -43,8 +43,8 @@ Unlike heavy Electron, .NET, or Chromium-based gaming overlays that consume hund
 ### Installation & Download
 
 1. Download the latest release from the [GitHub Releases](https://github.com/ExLimeX/game-power-booster/releases) page:
-   - **64-bit (x64)**: `game-power-booster-v1.0.0-windows-x64.zip` or standalone `game-power-booster.exe`
-   - **32-bit (x86)**: `game-power-booster-v1.0.0-windows-x86.zip` or standalone `game-power-booster-x86.exe`
+   - **64-bit (x64)**: `game-power-booster-<version>-windows-x64.zip` or standalone `game-power-booster.exe`
+   - **32-bit (x86)**: `game-power-booster-<version>-windows-x86.zip` or standalone `game-power-booster-x86.exe`
 2. Extract the archive to any directory of your choice.
 3. Launch the executable.
 
@@ -82,9 +82,9 @@ Settings are saved in JSON format under:
 
 ### Завантаження та встановлення
 
-1. Завантажте реліз зі сторінки [GitHub Releases](https://github.com/ExLimeX/game-power-booster/releases):
-   - **64-бітна версія (x64)**: `game-power-booster-v1.0.0-windows-x64.zip` або автономний `game-power-booster.exe`
-   - **32-бітна версія (x86)**: `game-power-booster-v1.0.0-windows-x86.zip` або автономний `game-power-booster-x86.exe`
+1. Завантажте останній реліз зі сторінки [GitHub Releases](https://github.com/ExLimeX/game-power-booster/releases):
+   - **64-бітна версія (x64)**: `game-power-booster-<version>-windows-x64.zip` або автономний `game-power-booster.exe`
+   - **32-бітна версія (x86)**: `game-power-booster-<version>-windows-x86.zip` або автономний `game-power-booster-x86.exe`
 2. Розархівуйте в будь-яку зручну папку.
 3. Запустіть файл програми.
 

@@ -1,3 +1,5 @@
+#![allow(clippy::upper_case_acronyms)]
+
 use crate::config::AppConfig;
 use crate::game_mode::WindowsGameStore;
 use crate::steam::SteamDetector;
@@ -32,15 +34,40 @@ extern "system" {
     fn Process32FirstW(h_snapshot: HANDLE, lppe: *mut PROCESSENTRY32W) -> BOOL;
     fn Process32NextW(h_snapshot: HANDLE, lppe: *mut PROCESSENTRY32W) -> BOOL;
     fn CloseHandle(handle: HANDLE) -> BOOL;
-    fn OpenProcess(dw_desired_access: DWORD, b_inherit_handle: BOOL, dw_process_id: DWORD) -> HANDLE;
+    fn OpenProcess(
+        dw_desired_access: DWORD,
+        b_inherit_handle: BOOL,
+        dw_process_id: DWORD,
+    ) -> HANDLE;
     fn WaitForSingleObject(h_handle: HANDLE, dw_milliseconds: DWORD) -> DWORD;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DetectionReason {
+    Standby,
+    CustomWindow(String),
+    SteamGame(String),
+    WindowsGame(String),
+    DirectXFullscreen,
+    BackgroundActive,
+    BackgroundProcess(String),
 }
 
 #[derive(Debug, Clone)]
 pub struct DetectionResult {
     pub is_game: bool,
     pub process_name: String,
-    pub reason: String,
+    pub reason: DetectionReason,
+}
+
+impl DetectionResult {
+    pub fn standby() -> Self {
+        Self {
+            is_game: false,
+            process_name: String::new(),
+            reason: DetectionReason::Standby,
+        }
+    }
 }
 
 pub struct GameDetector {
@@ -50,6 +77,7 @@ pub struct GameDetector {
     last_fg_hwnd: HANDLE,
     cached_fg: Option<(u32, std::path::PathBuf, String)>,
     last_result: Option<DetectionResult>,
+    last_fg_is_game: bool,
     last_game_pid: Option<u32>,
     last_bg_game_name: Option<String>,
     bg_scan_tick: u32,
@@ -64,72 +92,157 @@ impl GameDetector {
             last_fg_hwnd: std::ptr::null_mut(),
             cached_fg: None,
             last_result: None,
+            last_fg_is_game: false,
             last_game_pid: None,
             last_bg_game_name: None,
             bg_scan_tick: 0,
         }
     }
 
-    pub fn refresh_caches(&mut self) {
-        self.steam.refresh();
-        self.game_store.refresh();
+    pub fn invalidate_cache(&mut self) {
         self.last_fg_hwnd = std::ptr::null_mut();
         self.cached_fg = None;
         self.last_result = None;
+        self.last_fg_is_game = false;
+        self.bg_scan_tick = 0;
+    }
+
+    pub fn refresh_caches(&mut self) {
+        self.steam.refresh();
+        self.game_store.refresh();
+        self.invalidate_cache();
         self.last_game_pid = None;
         self.last_bg_game_name = None;
-        self.bg_scan_tick = 0;
+    }
+
+    fn is_pid_alive(pid: u32) -> bool {
+        unsafe {
+            let h_proc = OpenProcess(SYNCHRONIZE, 0, pid);
+            if h_proc.is_null() {
+                return false;
+            }
+            let wait = WaitForSingleObject(h_proc, 0);
+            CloseHandle(h_proc);
+            wait == WAIT_TIMEOUT
+        }
+    }
+
+    fn scan_background_processes(&mut self, config: &AppConfig) -> Option<DetectionResult> {
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap.is_null() || snap == (-1isize as HANDLE) {
+                return None;
+            }
+
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dw_size = std::mem::size_of::<PROCESSENTRY32W>() as DWORD;
+
+            if Process32FirstW(snap, &mut entry) != 0 {
+                loop {
+                    let (exe_name, lower) = decode_exe_name(&entry.sz_exe_file);
+                    if !lower.is_empty() && !config.is_excluded(&lower) && !is_system_process(&lower)
+                    {
+                        let matched = config
+                            .custom_processes
+                            .iter()
+                            .any(|p| p.eq_ignore_ascii_case(&lower))
+                            || (config.detect_steam && self.steam.is_known_steam_exe(&lower))
+                            || (config.detect_windows_game_bar
+                                && self.game_store.known_exes.contains(&lower));
+
+                        if matched {
+                            self.last_game_pid = Some(entry.th32_process_id);
+                            self.last_bg_game_name = Some(exe_name.clone());
+                            CloseHandle(snap);
+                            let res = DetectionResult {
+                                is_game: true,
+                                process_name: exe_name,
+                                reason: DetectionReason::BackgroundProcess(lower),
+                            };
+                            self.last_result = Some(res.clone());
+                            return Some(res);
+                        }
+                    }
+
+                    if Process32NextW(snap, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+        }
+        None
     }
 
     pub fn check_game(&mut self, config: &AppConfig) -> DetectionResult {
         let fg_hwnd = self.win_api.get_raw_foreground_window();
 
-        // 1. Instant Cache Hit Check (< 10 nanoseconds, 0% CPU)
+        // 1. Instant Cache Hit Check (< 10 nanoseconds, 0% CPU when foreground is a known game)
         if !fg_hwnd.is_null() && fg_hwnd == self.last_fg_hwnd {
-            if let Some(ref prev) = self.last_result {
-                if prev.is_game {
-                    // Current foreground is STILL the active game!
+            if self.last_fg_is_game {
+                if let Some(ref prev) = self.last_result {
                     return prev.clone();
                 }
-                // Foreground is NOT a game. If boost_only_foreground is true, nothing else to check!
-                if config.boost_only_foreground {
-                    return prev.clone();
-                }
-                // If boost_only_foreground is false, check if a previously active background game is still alive:
-                if let Some(pid) = self.last_game_pid {
-                    unsafe {
-                        let h_proc = OpenProcess(SYNCHRONIZE, 0, pid);
-                        if !h_proc.is_null() {
-                            let wait = WaitForSingleObject(h_proc, 0);
-                            CloseHandle(h_proc);
-                            if wait == WAIT_TIMEOUT {
-                                return DetectionResult {
-                                    is_game: true,
-                                    process_name: self.last_bg_game_name.clone().unwrap_or_default(),
-                                    reason: "Фоновий ігровий процес".to_string(),
-                                };
-                            }
+            } else {
+                // Re-check DirectX 3D fullscreen in case an app transitioned to fullscreen in-place
+                if config.detect_fullscreen_3d {
+                    if let Some((pid, _, ref file_name)) = self.cached_fg {
+                        let lower_name = file_name.to_lowercase();
+                        if !config.is_excluded(&lower_name)
+                            && !is_system_process(&lower_name)
+                            && self.win_api.is_d3d_fullscreen()
+                        {
+                            self.last_fg_is_game = true;
+                            self.last_game_pid = Some(pid);
+                            self.last_bg_game_name = Some(file_name.clone());
+                            let res = DetectionResult {
+                                is_game: true,
+                                process_name: file_name.clone(),
+                                reason: DetectionReason::DirectXFullscreen,
+                            };
+                            self.last_result = Some(res.clone());
+                            return res;
                         }
                     }
-                    // Process exited
-                    self.last_game_pid = None;
-                    self.last_bg_game_name = None;
-                    let not_game = DetectionResult {
-                        is_game: false,
-                        process_name: String::new(),
-                        reason: "Очікування гри".to_string(),
-                    };
-                    self.last_result = Some(not_game.clone());
-                    return not_game;
                 }
-                // No background game tracked, and foreground window is unchanged -> 100% still not a game
-                return prev.clone();
+
+                if !config.boost_only_foreground {
+                    if let Some(pid) = self.last_game_pid {
+                        if Self::is_pid_alive(pid) {
+                            let res = DetectionResult {
+                                is_game: true,
+                                process_name: self.last_bg_game_name.clone().unwrap_or_default(),
+                                reason: DetectionReason::BackgroundActive,
+                            };
+                            self.last_result = Some(res.clone());
+                            return res;
+                        }
+                        self.last_game_pid = None;
+                        self.last_bg_game_name = None;
+                        let standby = DetectionResult::standby();
+                        self.last_result = Some(standby.clone());
+                        return standby;
+                    }
+
+                    // Lazy background fallback scan every ~60s on timer ticks
+                    self.bg_scan_tick = self.bg_scan_tick.wrapping_add(1);
+                    if self.bg_scan_tick.is_multiple_of(6) {
+                        if let Some(res) = self.scan_background_processes(config) {
+                            return res;
+                        }
+                    }
+                }
+
+                let standby = DetectionResult::standby();
+                self.last_result = Some(standby.clone());
+                return standby;
             }
         }
 
-        // 2. Foreground Window has changed or not yet cached
+        // 2. Foreground Window has changed or cache was invalidated
         self.last_fg_hwnd = fg_hwnd;
         self.cached_fg = self.win_api.get_process_for_hwnd(fg_hwnd);
+        self.last_fg_is_game = false;
 
         if let Some((pid, path, file_name)) = self.cached_fg.as_ref() {
             let pid = *pid;
@@ -137,52 +250,66 @@ impl GameDetector {
 
             if !config.is_excluded(&lower_name) && !is_system_process(&lower_name) {
                 // A. Check user custom list
-                if config.custom_processes.iter().any(|p| p.eq_ignore_ascii_case(&lower_name)) {
+                if config
+                    .custom_processes
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case(&lower_name))
+                {
+                    self.last_fg_is_game = true;
                     self.last_game_pid = Some(pid);
                     self.last_bg_game_name = Some(file_name.clone());
                     let res = DetectionResult {
                         is_game: true,
                         process_name: file_name.clone(),
-                        reason: format!("Активне вікно: {}", file_name),
+                        reason: DetectionReason::CustomWindow(file_name.clone()),
                     };
                     self.last_result = Some(res.clone());
                     return res;
                 }
 
                 // B. Check Steam (via indexed name or path)
-                if config.detect_steam && (self.steam.is_known_steam_exe(&lower_name) || self.steam.is_steam_game(path)) {
+                if config.detect_steam
+                    && (self.steam.is_known_steam_exe(&lower_name)
+                        || self.steam.is_steam_game(path))
+                {
+                    self.last_fg_is_game = true;
                     self.last_game_pid = Some(pid);
                     self.last_bg_game_name = Some(file_name.clone());
                     let res = DetectionResult {
                         is_game: true,
                         process_name: file_name.clone(),
-                        reason: format!("Steam гра: {}", file_name),
+                        reason: DetectionReason::SteamGame(file_name.clone()),
                     };
                     self.last_result = Some(res.clone());
                     return res;
                 }
 
                 // C. Check Windows GameConfigStore
-                if config.detect_windows_game_bar && (self.game_store.known_exes.contains(&lower_name) || self.game_store.is_windows_game(path)) {
+                if config.detect_windows_game_bar
+                    && (self.game_store.known_exes.contains(&lower_name)
+                        || self.game_store.is_windows_game(path))
+                {
+                    self.last_fg_is_game = true;
                     self.last_game_pid = Some(pid);
                     self.last_bg_game_name = Some(file_name.clone());
                     let res = DetectionResult {
                         is_game: true,
                         process_name: file_name.clone(),
-                        reason: format!("Windows гра: {}", file_name),
+                        reason: DetectionReason::WindowsGame(file_name.clone()),
                     };
                     self.last_result = Some(res.clone());
                     return res;
                 }
 
-                // D. Check DirectX 3D Fullscreen ONLY for unknown non-system apps!
+                // D. Check DirectX 3D Fullscreen ONLY for unknown non-system apps
                 if config.detect_fullscreen_3d && self.win_api.is_d3d_fullscreen() {
+                    self.last_fg_is_game = true;
                     self.last_game_pid = Some(pid);
                     self.last_bg_game_name = Some(file_name.clone());
                     let res = DetectionResult {
                         is_game: true,
                         process_name: file_name.clone(),
-                        reason: "DirectX 3D Fullscreen".to_string(),
+                        reason: DetectionReason::DirectXFullscreen,
                     };
                     self.last_result = Some(res.clone());
                     return res;
@@ -191,94 +318,56 @@ impl GameDetector {
         }
 
         // 3. Foreground window is NOT a game
-        // If boost_only_foreground is false, check if a previously active background game is still alive:
         if !config.boost_only_foreground {
             if let Some(pid) = self.last_game_pid {
-                unsafe {
-                    let h_proc = OpenProcess(SYNCHRONIZE, 0, pid);
-                    if !h_proc.is_null() {
-                        let wait = WaitForSingleObject(h_proc, 0);
-                        CloseHandle(h_proc);
-                        if wait == WAIT_TIMEOUT {
-                            let res = DetectionResult {
-                                is_game: true,
-                                process_name: self.last_bg_game_name.clone().unwrap_or_default(),
-                                reason: "Фоновий ігровий процес".to_string(),
-                            };
-                            self.last_result = Some(res.clone());
-                            return res;
-                        }
-                    }
+                if Self::is_pid_alive(pid) {
+                    let res = DetectionResult {
+                        is_game: true,
+                        process_name: self.last_bg_game_name.clone().unwrap_or_default(),
+                        reason: DetectionReason::BackgroundActive,
+                    };
+                    self.last_result = Some(res.clone());
+                    return res;
                 }
                 self.last_game_pid = None;
                 self.last_bg_game_name = None;
             }
 
-            // Ultra-lazy fallback process snapshot (only every 30-60s if no game is running)
             self.bg_scan_tick = self.bg_scan_tick.wrapping_add(1);
-            if self.bg_scan_tick % 10 == 0 {
-                unsafe {
-                    let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-                    if !snap.is_null() && snap != (-1isize as HANDLE) {
-                        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-                        entry.dw_size = std::mem::size_of::<PROCESSENTRY32W>() as DWORD;
-
-                        if Process32FirstW(snap, &mut entry) != 0 {
-                            let mut buf = [0u8; 128];
-                            loop {
-                                let len = u16_slice_to_ascii_lower(&entry.sz_exe_file, &mut buf);
-                                if len > 0 {
-                                    if let Ok(lower) = std::str::from_utf8(&buf[..len]) {
-                                        if !config.is_excluded(lower) && !is_system_process(lower) {
-                                            if config.custom_processes.iter().any(|p| p.eq_ignore_ascii_case(lower))
-                                                || (config.detect_steam && self.steam.is_known_steam_exe(lower))
-                                                || (config.detect_windows_game_bar && self.game_store.known_exes.contains(lower))
-                                            {
-                                                let exe_name = String::from_utf16_lossy(&entry.sz_exe_file[..len]);
-                                                self.last_game_pid = Some(entry.th32_process_id);
-                                                self.last_bg_game_name = Some(exe_name.clone());
-                                                CloseHandle(snap);
-                                                let res = DetectionResult {
-                                                    is_game: true,
-                                                    process_name: exe_name,
-                                                    reason: format!("Фоновий процес: {}", lower),
-                                                };
-                                                self.last_result = Some(res.clone());
-                                                return res;
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if Process32NextW(snap, &mut entry) == 0 {
-                                    break;
-                                }
-                            }
-                        }
-                        CloseHandle(snap);
-                    }
+            if self.bg_scan_tick.is_multiple_of(6) {
+                if let Some(res) = self.scan_background_processes(config) {
+                    return res;
                 }
             }
         }
 
-        let res = DetectionResult {
-            is_game: false,
-            process_name: String::new(),
-            reason: "Очікування гри".to_string(),
-        };
+        let res = DetectionResult::standby();
         self.last_result = Some(res.clone());
         res
     }
 }
 
-fn u16_slice_to_ascii_lower(slice: &[u16], out: &mut [u8; 128]) -> usize {
-    let mut i = 0;
-    while i < slice.len() && i < out.len() && slice[i] != 0 {
-        let c = slice[i];
-        out[i] = if c < 128 { (c as u8).to_ascii_lowercase() } else { b'?' };
-        i += 1;
+fn decode_exe_name(slice: &[u16]) -> (String, String) {
+    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    if end == 0 {
+        return (String::new(), String::new());
     }
-    i
+    let sub = &slice[..end];
+    if sub.iter().all(|&c| c < 128) && end <= 260 {
+        let mut raw = [0u8; 260];
+        let mut lower = [0u8; 260];
+        for (i, &c) in sub.iter().enumerate() {
+            let b = c as u8;
+            raw[i] = b;
+            lower[i] = b.to_ascii_lowercase();
+        }
+        let s = String::from_utf8_lossy(&raw[..end]).into_owned();
+        let l = String::from_utf8_lossy(&lower[..end]).into_owned();
+        return (s, l);
+    }
+    let s = String::from_utf16_lossy(sub);
+    let l = s.to_lowercase();
+    (s, l)
 }
 
 fn is_system_process(lower: &str) -> bool {
@@ -332,5 +421,40 @@ fn is_system_process(lower: &str) -> bool {
             | "taskmgr.exe"
             | "code.exe"
             | "game-power-booster.exe"
+            | "game-power-booster-x86.exe"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_decode_exe_name_ascii_and_unicode() {
+        let mut buf = [0u16; 260];
+        let name = "MyGame_X64.EXE";
+        for (i, u) in name.encode_utf16().enumerate() {
+            buf[i] = u;
+        }
+        let (raw, lower) = decode_exe_name(&buf);
+        assert_eq!(raw, "MyGame_X64.EXE");
+        assert_eq!(lower, "mygame_x64.exe");
+
+        let mut ubuf = [0u16; 260];
+        let uname = "Ігра.exe";
+        for (i, u) in uname.encode_utf16().enumerate() {
+            ubuf[i] = u;
+        }
+        let (uraw, ulower) = decode_exe_name(&ubuf);
+        assert_eq!(uraw, "Ігра.exe");
+        assert_eq!(ulower, "ігра.exe");
+    }
+
+    #[test]
+    fn test_is_system_process() {
+        assert!(is_system_process("explorer.exe"));
+        assert!(is_system_process("game-power-booster.exe"));
+        assert!(is_system_process("game-power-booster-x86.exe"));
+        assert!(!is_system_process("witcher3.exe"));
+    }
 }

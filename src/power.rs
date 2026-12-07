@@ -1,3 +1,4 @@
+use crate::i18n::{I18n, Language};
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
 use std::fmt;
@@ -35,19 +36,22 @@ impl fmt::Display for Guid {
 
 impl Guid {
     pub fn from_str_guid(s: &str) -> Option<Self> {
-        let clean = s.trim().trim_matches('{').trim_matches('}');
+        let clean = s.trim().trim_matches(|c| c == '{' || c == '}');
         let parts: Vec<&str> = clean.split('-').collect();
         if parts.len() != 5 {
+            return None;
+        }
+
+        if parts[3].len() != 4 || parts[4].len() != 12 {
+            return None;
+        }
+        if !parts[3].is_ascii() || !parts[4].is_ascii() {
             return None;
         }
 
         let d1 = u32::from_str_radix(parts[0], 16).ok()?;
         let d2 = u16::from_str_radix(parts[1], 16).ok()?;
         let d3 = u16::from_str_radix(parts[2], 16).ok()?;
-
-        if parts[3].len() != 4 || parts[4].len() != 12 {
-            return None;
-        }
 
         let p3_0 = u8::from_str_radix(&parts[3][0..2], 16).ok()?;
         let p3_1 = u8::from_str_radix(&parts[3][2..4], 16).ok()?;
@@ -103,84 +107,52 @@ pub struct PowerSchemeInfo {
     pub name: String,
 }
 
-type PowerGetActiveSchemeFn = unsafe extern "system" fn(
-    user_root_power_key: *const c_void,
-    active_policy_guid: *mut *mut Guid,
-) -> u32;
-
-type PowerSetActiveSchemeFn = unsafe extern "system" fn(
-    user_root_power_key: *const c_void,
-    scheme_guid: *const Guid,
-) -> u32;
-
-type PowerEnumerateFn = unsafe extern "system" fn(
-    root_power_key: *const c_void,
-    scheme_guid: *const Guid,
-    sub_group_of_power_setting_guid: *const Guid,
-    access_flags: u32,
-    index: u32,
-    buffer: *mut u8,
-    buffer_size: *mut u32,
-) -> u32;
-
-type PowerReadFriendlyNameFn = unsafe extern "system" fn(
-    root_power_key: *const c_void,
-    scheme_guid: *const Guid,
-    sub_group_of_power_setting_guid: *const Guid,
-    power_setting_guid: *const Guid,
-    buffer: *mut u8,
-    buffer_size: *mut u32,
-) -> u32;
-
 #[link(name = "kernel32")]
 extern "system" {
-    fn LoadLibraryA(name: *const u8) -> *mut c_void;
-    fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
     fn LocalFree(hmem: *mut c_void) -> *mut c_void;
 }
 
-#[derive(Clone)]
-pub struct PowerManager {
-    _module: *mut c_void,
-    get_active: PowerGetActiveSchemeFn,
-    set_active: PowerSetActiveSchemeFn,
-    power_enum: Option<PowerEnumerateFn>,
-    read_name: Option<PowerReadFriendlyNameFn>,
+#[link(name = "powrprof")]
+extern "system" {
+    fn PowerGetActiveScheme(
+        user_root_power_key: *const c_void,
+        active_policy_guid: *mut *mut Guid,
+    ) -> u32;
+    fn PowerSetActiveScheme(
+        user_root_power_key: *const c_void,
+        scheme_guid: *const Guid,
+    ) -> u32;
+    fn PowerEnumerate(
+        root_power_key: *const c_void,
+        scheme_guid: *const Guid,
+        sub_group_of_power_setting_guid: *const Guid,
+        access_flags: u32,
+        index: u32,
+        buffer: *mut u8,
+        buffer_size: *mut u32,
+    ) -> u32;
+    fn PowerReadFriendlyName(
+        root_power_key: *const c_void,
+        scheme_guid: *const Guid,
+        sub_group_of_power_setting_guid: *const Guid,
+        power_setting_guid: *const Guid,
+        buffer: *mut u8,
+        buffer_size: *mut u32,
+    ) -> u32;
 }
 
-unsafe impl Send for PowerManager {}
-unsafe impl Sync for PowerManager {}
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PowerManager;
 
 impl PowerManager {
-    pub fn new() -> Option<Self> {
-        unsafe {
-            let module = LoadLibraryA(b"powrprof.dll\0".as_ptr());
-            if module.is_null() {
-                return None;
-            }
-            let get_ptr = GetProcAddress(module, b"PowerGetActiveScheme\0".as_ptr());
-            let set_ptr = GetProcAddress(module, b"PowerSetActiveScheme\0".as_ptr());
-            if get_ptr.is_null() || set_ptr.is_null() {
-                return None;
-            }
-
-            let enum_ptr = GetProcAddress(module, b"PowerEnumerate\0".as_ptr());
-            let name_ptr = GetProcAddress(module, b"PowerReadFriendlyName\0".as_ptr());
-
-            Some(Self {
-                _module: module,
-                get_active: std::mem::transmute(get_ptr),
-                set_active: std::mem::transmute(set_ptr),
-                power_enum: if !enum_ptr.is_null() { Some(std::mem::transmute(enum_ptr)) } else { None },
-                read_name: if !name_ptr.is_null() { Some(std::mem::transmute(name_ptr)) } else { None },
-            })
-        }
+    pub fn new() -> Self {
+        Self
     }
 
     pub fn get_active_scheme(&self) -> Option<Guid> {
         unsafe {
             let mut guid_ptr: *mut Guid = std::ptr::null_mut();
-            let res = (self.get_active)(std::ptr::null(), &mut guid_ptr);
+            let res = PowerGetActiveScheme(std::ptr::null(), &mut guid_ptr);
             if res == 0 && !guid_ptr.is_null() {
                 let guid = *guid_ptr;
                 LocalFree(guid_ptr as *mut c_void);
@@ -192,112 +164,150 @@ impl PowerManager {
     }
 
     pub fn set_active_scheme(&self, scheme: &Guid) -> bool {
-        unsafe {
-            let res = (self.set_active)(std::ptr::null(), scheme);
-            res == 0
-        }
+        unsafe { PowerSetActiveScheme(std::ptr::null(), scheme) == 0 }
     }
 
-    pub fn get_available_schemes(&self) -> Vec<PowerSchemeInfo> {
+    pub fn get_available_schemes(&self, lang: Language) -> Vec<PowerSchemeInfo> {
         let mut list = Vec::new();
-        if let (Some(enum_fn), Some(read_fn)) = (self.power_enum, self.read_name) {
-            let mut index = 0;
-            loop {
-                let mut guid: Guid = unsafe { std::mem::zeroed() };
-                let mut size = std::mem::size_of::<Guid>() as u32;
-                // ACCESS_SCHEME = 16
-                let res = unsafe {
-                    enum_fn(
-                        std::ptr::null(),
-                        std::ptr::null(),
-                        std::ptr::null(),
-                        16,
-                        index,
-                        &mut guid as *mut Guid as *mut u8,
-                        &mut size,
-                    )
-                };
-                if res != 0 {
-                    break;
-                }
-
-                let mut name_buf = [0u16; 128];
-                let mut name_size = (name_buf.len() * 2) as u32;
-                let name_res = unsafe {
-                    read_fn(
-                        std::ptr::null(),
-                        &guid,
-                        std::ptr::null(),
-                        std::ptr::null(),
-                        name_buf.as_mut_ptr() as *mut u8,
-                        &mut name_size,
-                    )
-                };
-
-                let name = if name_res == 0 {
-                    let len = (name_size / 2).saturating_sub(1) as usize;
-                    String::from_utf16_lossy(&name_buf[..len])
-                } else {
-                    Self::scheme_name(&guid).to_string()
-                };
-
-                let guid_str = guid.to_string();
-                list.push(PowerSchemeInfo {
-                    guid,
-                    guid_str,
-                    name,
-                });
-
-                index += 1;
+        let mut index = 0;
+        loop {
+            let mut guid: Guid = unsafe { std::mem::zeroed() };
+            let mut size = std::mem::size_of::<Guid>() as u32;
+            // ACCESS_SCHEME = 16
+            let res = unsafe {
+                PowerEnumerate(
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    16,
+                    index,
+                    &mut guid as *mut Guid as *mut u8,
+                    &mut size,
+                )
+            };
+            if res != 0 {
+                break;
             }
+
+            let mut name_buf = [0u16; 128];
+            let mut name_size = (name_buf.len() * 2) as u32;
+            let name_res = unsafe {
+                PowerReadFriendlyName(
+                    std::ptr::null(),
+                    &guid,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    name_buf.as_mut_ptr() as *mut u8,
+                    &mut name_size,
+                )
+            };
+
+            let name = if name_res == 0 && name_size >= 2 {
+                let len = (name_size as usize / 2)
+                    .min(name_buf.len())
+                    .saturating_sub(1);
+                let s = String::from_utf16_lossy(&name_buf[..len])
+                    .trim_end_matches('\0')
+                    .to_string();
+                if s.is_empty() {
+                    I18n::scheme_name(lang, &guid).to_string()
+                } else {
+                    s
+                }
+            } else {
+                I18n::scheme_name(lang, &guid).to_string()
+            };
+
+            let guid_str = guid.to_string();
+            list.push(PowerSchemeInfo {
+                guid,
+                guid_str,
+                name,
+            });
+
+            index += 1;
         }
 
         // Fallback default list if enumeration failed
         if list.is_empty() {
-            list.push(PowerSchemeInfo {
-                guid: GUID_BALANCED,
-                guid_str: GUID_BALANCED.to_string(),
-                name: "Збалансований (Balanced)".to_string(),
-            });
-            list.push(PowerSchemeInfo {
-                guid: GUID_HIGH_PERFORMANCE,
-                guid_str: GUID_HIGH_PERFORMANCE.to_string(),
-                name: "Висока продуктивність (High Performance)".to_string(),
-            });
-            list.push(PowerSchemeInfo {
-                guid: GUID_ULTIMATE_PERFORMANCE,
-                guid_str: GUID_ULTIMATE_PERFORMANCE.to_string(),
-                name: "Максимальна продуктивність (Ultimate Performance)".to_string(),
-            });
-            list.push(PowerSchemeInfo {
-                guid: GUID_POWER_SAVER,
-                guid_str: GUID_POWER_SAVER.to_string(),
-                name: "Економія енергії (Power Saver)".to_string(),
-            });
+            for guid in [
+                GUID_BALANCED,
+                GUID_HIGH_PERFORMANCE,
+                GUID_ULTIMATE_PERFORMANCE,
+                GUID_POWER_SAVER,
+            ] {
+                list.push(PowerSchemeInfo {
+                    guid,
+                    guid_str: guid.to_string(),
+                    name: I18n::scheme_name(lang, &guid).to_string(),
+                });
+            }
         }
 
         list
     }
 
-    pub fn unlock_ultimate_performance() -> bool {
-        let status = Command::new("powercfg")
-            .args(&["-duplicatescheme", "e9a42b02-d5df-448d-aa00-03f14749eb61"])
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .status();
-        status.map(|s| s.success()).unwrap_or(false)
+    pub fn scheme_name_localized(
+        &self,
+        guid: &Guid,
+        schemes: &[PowerSchemeInfo],
+        lang: Language,
+    ) -> String {
+        if let Some(info) = schemes.iter().find(|s| s.guid == *guid) {
+            return info.name.clone();
+        }
+        I18n::scheme_name(lang, guid).to_string()
     }
 
-    pub fn scheme_name(guid: &Guid) -> &'static str {
-        if *guid == GUID_BALANCED {
-            "Збалансований (Balanced)"
-        } else if *guid == GUID_HIGH_PERFORMANCE {
-            "Висока продуктивність (High Performance)"
-        } else if *guid == GUID_ULTIMATE_PERFORMANCE {
-            "Максимальна (Ultimate Performance)"
-        } else if *guid == GUID_POWER_SAVER {
-            "Економія енергії (Power Saver)"
-        } else {
-            "Кастомний профіль"
+    pub fn unlock_ultimate_performance() -> Option<Guid> {
+        let output = Command::new("powercfg")
+            .args(["-duplicatescheme", "e9a42b02-d5df-448d-aa00-03f14749eb61"])
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .output()
+            .ok()?;
+
+        if !output.status.success() {
+            return None;
         }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for token in stdout.split_whitespace() {
+            if let Some(guid) = Guid::from_str_guid(token.trim_matches(|c: char| !c.is_ascii_hexdigit() && c != '-')) {
+                return Some(guid);
+            }
+        }
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for token in stderr.split_whitespace() {
+            if let Some(guid) = Guid::from_str_guid(token.trim_matches(|c: char| !c.is_ascii_hexdigit() && c != '-')) {
+                return Some(guid);
+            }
+        }
+
+        Some(GUID_ULTIMATE_PERFORMANCE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_guid_roundtrip_and_braces() {
+        let g = Guid::from_str_guid("381b4222-f694-41f0-9685-ff5bb260df2e").unwrap();
+        assert_eq!(g, GUID_BALANCED);
+        assert_eq!(g.to_string(), "381b4222-f694-41f0-9685-ff5bb260df2e");
+
+        let braced = Guid::from_str_guid("  {E9A42B02-D5DF-448D-AA00-03F14749EB61} ").unwrap();
+        assert_eq!(braced, GUID_ULTIMATE_PERFORMANCE);
+    }
+
+    #[test]
+    fn test_guid_invalid_and_non_ascii_no_panic() {
+        assert!(Guid::from_str_guid("").is_none());
+        assert!(Guid::from_str_guid("381b4222-f694-41f0-9685").is_none());
+        assert!(Guid::from_str_guid("zzzzzzzz-f694-41f0-9685-ff5bb260df2e").is_none());
+        // Multi-byte UTF-8 where byte length is 4 (2 chars x 2 bytes) and 12 (6 chars x 2 bytes)
+        assert!(Guid::from_str_guid("381b4222-f694-41f0-аб-абвгде").is_none());
     }
 }
