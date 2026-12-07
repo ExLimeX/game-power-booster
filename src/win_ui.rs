@@ -7,7 +7,7 @@ use crate::power::{
     Guid, PowerManager, PowerSchemeInfo, GUID_BALANCED, GUID_HIGH_PERFORMANCE,
     GUID_POWER_SAVER, GUID_ULTIMATE_PERFORMANCE,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
@@ -549,6 +549,23 @@ fn browse_executable_file(hwnd_owner: HWND, lang: Language) -> Option<String> {
     None
 }
 
+struct UiTheme {
+    brush_dark_bg: HBRUSH,
+    brush_card_idle: HBRUSH,
+    brush_card_game: HBRUSH,
+    brush_edit_bg: HBRUSH,
+    hwnd_banner: HWND,
+    hwnd_banner_title: HWND,
+    hwnd_banner_desc: HWND,
+    hwnd_banner_plan: HWND,
+    banner_is_green: Cell<bool>,
+}
+
+struct WindowData {
+    theme: UiTheme,
+    state: RefCell<AppState>,
+}
+
 struct AppState {
     config: AppConfig,
     detector: GameDetector,
@@ -564,18 +581,10 @@ struct AppState {
     font_normal: HFONT,
     font_bold: HFONT,
     font_title: HFONT,
-    brush_dark_bg: HBRUSH,
-    brush_card_idle: HBRUSH,
-    brush_card_game: HBRUSH,
-    brush_edit_bg: HBRUSH,
     icon_green: HICON,
     icon_yellow: HICON,
 
     // Controls
-    hwnd_banner: HWND,
-    hwnd_banner_title: HWND,
-    hwnd_banner_desc: HWND,
-    hwnd_banner_plan: HWND,
     hwnd_chk_auto: HWND,
     hwnd_btn_refresh: HWND,
     hwnd_cmb_lang: HWND,
@@ -648,7 +657,7 @@ impl AppState {
         }
     }
 
-    fn apply_language(&mut self, hwnd: HWND) {
+    fn apply_language(&mut self, hwnd: HWND, theme: &UiTheme) {
         let lang = Language::from_code(&self.config.language);
         self.available_schemes = self.power.get_available_schemes(lang);
         if let Some(g) = self.active_scheme_guid {
@@ -714,11 +723,11 @@ impl AppState {
             );
             SetWindowTextW(self.lbl_logs, to_utf16(I18n::lbl_logs(lang)).as_ptr());
         }
-        self.update_banner_ui();
+        self.update_banner_ui(theme);
         self.update_tray_icon(hwnd);
     }
 
-    fn run_detector_tick(&mut self, hwnd: HWND) {
+    fn run_detector_tick(&mut self, hwnd: HWND, theme: &UiTheme) {
         if !self.config.auto_switch_enabled {
             return;
         }
@@ -756,15 +765,17 @@ impl AppState {
                 })
                 .unwrap_or_else(|| I18n::unknown(lang).to_string());
 
+            theme.banner_is_green.set(self.is_perf_active());
             self.update_tray_icon(hwnd);
             if unsafe { IsWindowVisible(hwnd) } != 0 {
-                self.update_banner_ui();
+                self.update_banner_ui(theme);
             }
         } else if reason_changed {
             self.current_status = res;
+            theme.banner_is_green.set(self.is_perf_active());
             self.update_tray_icon(hwnd);
             if unsafe { IsWindowVisible(hwnd) } != 0 {
-                self.update_banner_ui();
+                self.update_banner_ui(theme);
             }
         }
     }
@@ -818,7 +829,9 @@ impl AppState {
         }
     }
 
-    fn update_banner_ui(&self) {
+    fn update_banner_ui(&self, theme: &UiTheme) {
+        theme.banner_is_green.set(self.is_perf_active());
+
         let lang = Language::from_code(&self.config.language);
         let is_auto = self.config.auto_switch_enabled;
         let is_game = self.current_status.is_game;
@@ -844,18 +857,18 @@ impl AppState {
         let plan = I18n::banner_current_plan(lang, &self.active_scheme_name);
 
         unsafe {
-            SetWindowTextW(self.hwnd_banner_title, to_utf16(title).as_ptr());
-            SetWindowTextW(self.hwnd_banner_desc, to_utf16(&desc).as_ptr());
-            SetWindowTextW(self.hwnd_banner_plan, to_utf16(&plan).as_ptr());
+            SetWindowTextW(theme.hwnd_banner_title, to_utf16(title).as_ptr());
+            SetWindowTextW(theme.hwnd_banner_desc, to_utf16(&desc).as_ptr());
+            SetWindowTextW(theme.hwnd_banner_plan, to_utf16(&plan).as_ptr());
 
-            InvalidateRect(self.hwnd_banner, null_mut(), 1);
-            InvalidateRect(self.hwnd_banner_title, null_mut(), 1);
-            InvalidateRect(self.hwnd_banner_desc, null_mut(), 1);
-            InvalidateRect(self.hwnd_banner_plan, null_mut(), 1);
-            UpdateWindow(self.hwnd_banner);
-            UpdateWindow(self.hwnd_banner_title);
-            UpdateWindow(self.hwnd_banner_desc);
-            UpdateWindow(self.hwnd_banner_plan);
+            InvalidateRect(theme.hwnd_banner, null_mut(), 1);
+            InvalidateRect(theme.hwnd_banner_title, null_mut(), 1);
+            InvalidateRect(theme.hwnd_banner_desc, null_mut(), 1);
+            InvalidateRect(theme.hwnd_banner_plan, null_mut(), 1);
+            UpdateWindow(theme.hwnd_banner);
+            UpdateWindow(theme.hwnd_banner_title);
+            UpdateWindow(theme.hwnd_banner_desc);
+            UpdateWindow(theme.hwnd_banner_plan);
         }
     }
 
@@ -942,8 +955,8 @@ fn chrono_timestamp() -> String {
     }
 }
 
-unsafe fn get_state_cell<'a>(hwnd: HWND) -> Option<&'a RefCell<AppState>> {
-    let ptr = get_window_long_ptr_w(hwnd, GWLP_USERDATA) as *const RefCell<AppState>;
+unsafe fn get_window_data<'a>(hwnd: HWND) -> Option<&'a WindowData> {
+    let ptr = get_window_long_ptr_w(hwnd, GWLP_USERDATA) as *const WindowData;
     if ptr.is_null() {
         None
     } else {
@@ -1588,17 +1601,9 @@ unsafe extern "system" fn wnd_proc(
                 font_normal,
                 font_bold,
                 font_title,
-                brush_dark_bg,
-                brush_card_idle,
-                brush_card_game,
-                brush_edit_bg,
                 icon_green,
                 icon_yellow,
 
-                hwnd_banner,
-                hwnd_banner_title,
-                hwnd_banner_desc,
-                hwnd_banner_plan,
                 hwnd_chk_auto,
                 hwnd_btn_refresh,
                 hwnd_cmb_lang,
@@ -1631,6 +1636,19 @@ unsafe extern "system" fn wnd_proc(
                 h_hook,
             };
 
+            let initial_is_perf = state.is_perf_active();
+            let theme = UiTheme {
+                brush_dark_bg,
+                brush_card_idle,
+                brush_card_game,
+                brush_edit_bg,
+                hwnd_banner,
+                hwnd_banner_title,
+                hwnd_banner_desc,
+                hwnd_banner_plan,
+                banner_is_green: Cell::new(initial_is_perf),
+            };
+
             state.populate_scheme_combos();
             state.refresh_lists();
             state.add_tray_icon(hwnd);
@@ -1638,7 +1656,10 @@ unsafe extern "system" fn wnd_proc(
             state.add_log(&I18n::log_plans_found(lang, state.available_schemes.len()));
             state.add_log(&I18n::banner_current_plan(lang, &state.active_scheme_name));
 
-            let boxed = Box::new(RefCell::new(state));
+            let boxed = Box::new(WindowData {
+                theme,
+                state: RefCell::new(state),
+            });
             set_window_long_ptr_w(hwnd, GWLP_USERDATA, Box::into_raw(boxed) as isize);
 
             // Set 10.0s lazy fallback detection timer (EVENT_SYSTEM_FOREGROUND handles instant 0ms switching)
@@ -1648,9 +1669,9 @@ unsafe extern "system" fn wnd_proc(
 
         WM_TIMER => {
             if w_param == IDT_DETECTOR {
-                if let Some(cell) = get_state_cell(hwnd) {
-                    if let Ok(mut state) = cell.try_borrow_mut() {
-                        state.run_detector_tick(hwnd);
+                if let Some(data) = get_window_data(hwnd) {
+                    if let Ok(mut state) = data.state.try_borrow_mut() {
+                        state.run_detector_tick(hwnd, &data.theme);
                     }
                 }
             }
@@ -1658,16 +1679,17 @@ unsafe extern "system" fn wnd_proc(
         }
 
         WM_APP_CHECK_GAME => {
-            if let Some(cell) = get_state_cell(hwnd) {
-                if let Ok(mut state) = cell.try_borrow_mut() {
-                    state.run_detector_tick(hwnd);
+            if let Some(data) = get_window_data(hwnd) {
+                if let Ok(mut state) = data.state.try_borrow_mut() {
+                    state.run_detector_tick(hwnd, &data.theme);
                 }
             }
             0
         }
 
         WM_COMMAND => {
-            if let Some(cell) = get_state_cell(hwnd) {
+            if let Some(data) = get_window_data(hwnd) {
+                let cell = &data.state;
                 let id = (w_param & 0xFFFF) as i32;
                 let notify_code = ((w_param >> 16) & 0xFFFF) as u16;
 
@@ -1752,12 +1774,23 @@ unsafe extern "system" fn wnd_proc(
                                     state.config.auto_switch_enabled =
                                         (chk as usize) == BST_CHECKED;
                                     let _ = state.config.save();
+                                    let actual = state.power.get_active_scheme();
+                                    state.active_scheme_guid = actual;
+                                    state.active_scheme_name = actual
+                                        .map(|g| {
+                                            state.power.scheme_name_localized(
+                                                &g,
+                                                &state.available_schemes,
+                                                lang,
+                                            )
+                                        })
+                                        .unwrap_or_else(|| I18n::unknown(lang).to_string());
                                     if state.config.auto_switch_enabled {
                                         state.is_first_check = true;
                                         state.detector.invalidate_cache();
                                         PostMessageW(hwnd, WM_APP_CHECK_GAME, 0, 0);
                                     }
-                                    state.update_banner_ui();
+                                    state.update_banner_ui(&data.theme);
                                     state.update_tray_icon(hwnd);
                                 }
                                 IDC_BTN_REFRESH => {
@@ -1776,7 +1809,7 @@ unsafe extern "system" fn wnd_proc(
                                         if state.config.language != new_lang.code() {
                                             state.config.language = new_lang.code().to_string();
                                             let _ = state.config.save();
-                                            state.apply_language(hwnd);
+                                            state.apply_language(hwnd, &data.theme);
                                             state.add_log(&I18n::log_lang_changed(new_lang));
                                         }
                                     }
@@ -1931,55 +1964,50 @@ unsafe extern "system" fn wnd_proc(
         }
 
         WM_CTLCOLORSTATIC => {
-            if let Some(cell) = get_state_cell(hwnd) {
-                if let Ok(state) = cell.try_borrow() {
-                    let hdc = w_param as HDC;
-                    let c_hwnd = l_param as HWND;
+            if let Some(data) = get_window_data(hwnd) {
+                let hdc = w_param as HDC;
+                let c_hwnd = l_param as HWND;
+                let theme = &data.theme;
 
-                    if c_hwnd == state.hwnd_banner
-                        || c_hwnd == state.hwnd_banner_title
-                        || c_hwnd == state.hwnd_banner_desc
-                        || c_hwnd == state.hwnd_banner_plan
-                    {
-                        let is_green = state.is_perf_active();
-                        let card_color = if is_green { 0x00244C18 } else { 0x003C2D23 };
-                        let card_brush = if is_green {
-                            state.brush_card_game
-                        } else {
-                            state.brush_card_idle
-                        };
+                if c_hwnd == theme.hwnd_banner
+                    || c_hwnd == theme.hwnd_banner_title
+                    || c_hwnd == theme.hwnd_banner_desc
+                    || c_hwnd == theme.hwnd_banner_plan
+                {
+                    let is_green = theme.banner_is_green.get();
+                    let card_color = if is_green { 0x00244C18 } else { 0x003C2D23 };
+                    let card_brush = if is_green {
+                        theme.brush_card_game
+                    } else {
+                        theme.brush_card_idle
+                    };
 
-                        SetTextColor(hdc, 0x00F0F0F0);
-                        SetBkColor(hdc, card_color);
-                        SetBkMode(hdc, 2);
-                        return card_brush as LRESULT;
-                    }
-
-                    SetBkMode(hdc, 1);
                     SetTextColor(hdc, 0x00F0F0F0);
-                    return state.brush_dark_bg as LRESULT;
+                    SetBkColor(hdc, card_color);
+                    SetBkMode(hdc, 2);
+                    return card_brush as LRESULT;
                 }
+
+                SetBkMode(hdc, 1);
+                SetTextColor(hdc, 0x00F0F0F0);
+                return theme.brush_dark_bg as LRESULT;
             }
             DefWindowProcW(hwnd, msg, w_param, l_param)
         }
 
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
-            if let Some(cell) = get_state_cell(hwnd) {
-                if let Ok(state) = cell.try_borrow() {
-                    let hdc = w_param as HDC;
-                    SetTextColor(hdc, 0x00F0F0F0);
-                    SetBkColor(hdc, 0x002B2522);
-                    return state.brush_edit_bg as LRESULT;
-                }
+            if let Some(data) = get_window_data(hwnd) {
+                let hdc = w_param as HDC;
+                SetTextColor(hdc, 0x00F0F0F0);
+                SetBkColor(hdc, 0x002B2522);
+                return data.theme.brush_edit_bg as LRESULT;
             }
             DefWindowProcW(hwnd, msg, w_param, l_param)
         }
 
         WM_CTLCOLORBTN => {
-            if let Some(cell) = get_state_cell(hwnd) {
-                if let Ok(state) = cell.try_borrow() {
-                    return state.brush_dark_bg as LRESULT;
-                }
+            if let Some(data) = get_window_data(hwnd) {
+                return data.theme.brush_dark_bg as LRESULT;
             }
             DefWindowProcW(hwnd, msg, w_param, l_param)
         }
@@ -1992,8 +2020,8 @@ unsafe extern "system" fn wnd_proc(
                 return 0;
             }
             if cmd == SC_CLOSE {
-                if let Some(cell) = get_state_cell(hwnd) {
-                    if let Ok(state) = cell.try_borrow() {
+                if let Some(data) = get_window_data(hwnd) {
+                    if let Ok(state) = data.state.try_borrow() {
                         if state.config.close_to_tray {
                             ShowWindow(hwnd, SW_HIDE);
                             SetProcessWorkingSetSize(GetCurrentProcess(), !0, !0);
@@ -2010,8 +2038,14 @@ unsafe extern "system" fn wnd_proc(
                 ShowWindow(hwnd, SW_RESTORE);
                 ShowWindow(hwnd, SW_SHOW);
                 SetForegroundWindow(hwnd);
+                if let Some(data) = get_window_data(hwnd) {
+                    if let Ok(state) = data.state.try_borrow() {
+                        state.update_banner_ui(&data.theme);
+                    }
+                }
             } else if l_param == WM_RBUTTONUP {
-                if let Some(cell) = get_state_cell(hwnd) {
+                if let Some(data) = get_window_data(hwnd) {
+                    let cell = &data.state;
                     // Snapshot read-only fields cleanly, then drop borrow BEFORE modal TrackPopupMenu
                     let menu_info = cell.try_borrow().ok().map(|state| {
                         let lang = Language::from_code(&state.config.language);
@@ -2077,6 +2111,9 @@ unsafe extern "system" fn wnd_proc(
                                 ShowWindow(hwnd, SW_RESTORE);
                                 ShowWindow(hwnd, SW_SHOW);
                                 SetForegroundWindow(hwnd);
+                                if let Ok(state) = cell.try_borrow() {
+                                    state.update_banner_ui(&data.theme);
+                                }
                             } else if cmd == IDM_TRAY_EXIT as i32 {
                                 // Ensure exiting via tray restores base plan even if user was in forced mode
                                 if let Ok(mut state) = cell.try_borrow_mut() {
@@ -2092,7 +2129,7 @@ unsafe extern "system" fn wnd_proc(
                                     state.is_first_check = true;
                                     state.detector.invalidate_cache();
                                     state.add_log(I18n::tray_auto(lang));
-                                    state.update_banner_ui();
+                                    state.update_banner_ui(&data.theme);
                                     state.update_tray_icon(hwnd);
                                     PostMessageW(hwnd, WM_APP_CHECK_GAME, 0, 0);
                                 } else if cmd == IDM_TRAY_FORCE_SAVER as i32 {
@@ -2108,7 +2145,7 @@ unsafe extern "system" fn wnd_proc(
                                         lang,
                                     );
                                     state.add_log(I18n::tray_force_saver(lang));
-                                    state.update_banner_ui();
+                                    state.update_banner_ui(&data.theme);
                                     state.update_tray_icon(hwnd);
                                 } else if cmd == IDM_TRAY_FORCE_BALANCED as i32 {
                                     state.config.auto_switch_enabled = false;
@@ -2123,7 +2160,7 @@ unsafe extern "system" fn wnd_proc(
                                         lang,
                                     );
                                     state.add_log(I18n::tray_force_balanced(lang));
-                                    state.update_banner_ui();
+                                    state.update_banner_ui(&data.theme);
                                     state.update_tray_icon(hwnd);
                                 } else if cmd == IDM_TRAY_FORCE_PERF as i32 {
                                     state.config.auto_switch_enabled = false;
@@ -2156,7 +2193,7 @@ unsafe extern "system" fn wnd_proc(
                                         lang,
                                     );
                                     state.add_log(I18n::tray_force_perf(lang));
-                                    state.update_banner_ui();
+                                    state.update_banner_ui(&data.theme);
                                     state.update_tray_icon(hwnd);
                                 }
                             }
@@ -2177,12 +2214,12 @@ unsafe extern "system" fn wnd_proc(
             KillTimer(hwnd, IDT_DETECTOR);
             G_MAIN_HWND.store(null_mut(), Ordering::Relaxed);
 
-            let raw_ptr = get_window_long_ptr_w(hwnd, GWLP_USERDATA) as *mut RefCell<AppState>;
+            let raw_ptr = get_window_long_ptr_w(hwnd, GWLP_USERDATA) as *mut WindowData;
             set_window_long_ptr_w(hwnd, GWLP_USERDATA, 0);
 
             if !raw_ptr.is_null() {
-                let cell = Box::from_raw(raw_ptr);
-                let state = cell.into_inner();
+                let data = Box::from_raw(raw_ptr);
+                let state = data.state.into_inner();
 
                 if state.last_game_state {
                     let base =
@@ -2196,10 +2233,10 @@ unsafe extern "system" fn wnd_proc(
                 DeleteObject(state.font_normal as *mut _);
                 DeleteObject(state.font_bold as *mut _);
                 DeleteObject(state.font_title as *mut _);
-                DeleteObject(state.brush_dark_bg as *mut _);
-                DeleteObject(state.brush_card_idle as *mut _);
-                DeleteObject(state.brush_card_game as *mut _);
-                DeleteObject(state.brush_edit_bg as *mut _);
+                DeleteObject(data.theme.brush_dark_bg as *mut _);
+                DeleteObject(data.theme.brush_card_idle as *mut _);
+                DeleteObject(data.theme.brush_card_game as *mut _);
+                DeleteObject(data.theme.brush_edit_bg as *mut _);
                 if !state.icon_green.is_null() {
                     DestroyIcon(state.icon_green);
                 }
@@ -2215,8 +2252,8 @@ unsafe extern "system" fn wnd_proc(
         _ => {
             let tb = WM_TASKBARCREATED.load(Ordering::Relaxed);
             if tb != 0 && msg == tb {
-                if let Some(cell) = get_state_cell(hwnd) {
-                    if let Ok(state) = cell.try_borrow() {
+                if let Some(data) = get_window_data(hwnd) {
+                    if let Ok(state) = data.state.try_borrow() {
                         state.add_tray_icon(hwnd);
                     }
                 }
