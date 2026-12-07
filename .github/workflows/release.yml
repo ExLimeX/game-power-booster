@@ -1,0 +1,85 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build Windows x64 & x86 Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (x64 & x86 MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc, i686-pc-windows-msvc
+          components: clippy
+
+      - name: Run Clippy lints
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build 64-bit release binary
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Build 32-bit release binary
+        run: cargo build --release --target i686-pc-windows-msvc
+
+      - name: Package release archives & checksums
+        shell: powershell
+        run: |
+          $Version = "${{ github.ref_name }}"
+
+          # 64-bit package
+          $Dist64 = "dist-x64"
+          New-Item -ItemType Directory -Path $Dist64 -Force | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/game-power-booster.exe" -Destination "$Dist64/game-power-booster.exe"
+          Copy-Item "README.md", "LICENSE", "CHANGELOG.md" -Destination "$Dist64/"
+          Compress-Archive -Path "$Dist64/*" -DestinationPath "game-power-booster-$Version-windows-x64.zip" -Force
+
+          # 32-bit package
+          $Dist32 = "dist-x86"
+          New-Item -ItemType Directory -Path $Dist32 -Force | Out-Null
+          Copy-Item "target/i686-pc-windows-msvc/release/game-power-booster.exe" -Destination "$Dist32/game-power-booster-x86.exe"
+          Copy-Item "README.md", "LICENSE", "CHANGELOG.md" -Destination "$Dist32/"
+          Compress-Archive -Path "$Dist32/*" -DestinationPath "game-power-booster-$Version-windows-x86.zip" -Force
+
+          # Standalone binaries
+          Copy-Item "target/x86_64-pc-windows-msvc/release/game-power-booster.exe" -Destination "game-power-booster.exe"
+          Copy-Item "target/i686-pc-windows-msvc/release/game-power-booster.exe" -Destination "game-power-booster-x86.exe"
+
+          # Checksums for all 4 release artifacts
+          $Artifacts = @(
+            "game-power-booster-$Version-windows-x64.zip",
+            "game-power-booster-$Version-windows-x86.zip",
+            "game-power-booster.exe",
+            "game-power-booster-x86.exe"
+          )
+          $Checksums = foreach ($File in $Artifacts) {
+            $Hash = (Get-FileHash $File -Algorithm SHA256).Hash.ToLower()
+            "$Hash  $File"
+          }
+          Set-Content -Path "checksum-sha256.txt" -Value $Checksums
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            game-power-booster-*-windows-x64.zip
+            game-power-booster-*-windows-x86.zip
+            game-power-booster.exe
+            game-power-booster-x86.exe
+            checksum-sha256.txt
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
